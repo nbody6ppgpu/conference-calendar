@@ -906,7 +906,10 @@ conferences:
     abstract_deadlines: []
     registration_display: ""
     abstract_display: ""
-    other_deadlines: []
+    other_deadlines:
+      - type: proposal
+        label: Call for splinter meetings
+        date: 2027-01-31
     comments: ""
   - id: chinese-astronomy-meeting-2027
     title: Chinese Astronomical Society 2027 Annual Academic Meeting

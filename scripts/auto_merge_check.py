@@ -64,6 +64,9 @@ MIN_DATE_QUOTE_LEN = 10  # a full numeric date such as 5/1/2027 or 2027-01-05
 URL_HEADER_RE = re.compile(r"URL link for the meeting\s*:", re.I)
 COMMENTS_HEADER_RE = re.compile(r"Comments to show on the calendar table\s*(?:\([^)\n]*\))?\s*:", re.I)
 
+# The template's own reminder line, the only text expected above the URL field.
+TEMPLATE_PREFIX_RE = re.compile(r"\s*(?:\*\*Please do not remove the `\[new\]` tag[^\n]*\*\*)?\s*")
+
 
 class CheckError(Exception):
     pass
@@ -80,17 +83,28 @@ class IssueFields:
 
 
 def parse_issue_body(body: str) -> IssueFields:
-    """Parse the "Add a new meeting" template body; raise CheckError if ambiguous."""
+    """Parse the "Add a new meeting" template body; raise CheckError if ambiguous.
+
+    Submitters often delete the trailing comments field when they have nothing
+    to say; that reads as empty comments. The URL field then runs to the end of
+    the body, so any other text there is still refused below, and so is text
+    above it (a remark moved there would otherwise be dropped silently).
+    """
     text = (body or "").replace("\r\n", "\n").replace("\r", "\n")
     url_headers = list(URL_HEADER_RE.finditer(text))
     comment_headers = list(COMMENTS_HEADER_RE.finditer(text))
-    if len(url_headers) != 1 or len(comment_headers) != 1:
-        raise CheckError("issue body does not contain each template field exactly once")
-    url_header, comment_header = url_headers[0], comment_headers[0]
-    if url_header.end() > comment_header.start():
+    if len(url_headers) != 1:
+        raise CheckError(f"expected exactly one URL field in the issue body, found {len(url_headers)}")
+    if len(comment_headers) > 1:
+        raise CheckError(f"expected at most one comments field in the issue body, found {len(comment_headers)}")
+    if not comment_headers and not TEMPLATE_PREFIX_RE.fullmatch(text[:url_headers[0].start()]):
+        raise CheckError("there is text above the URL field and no comments field")
+    url_end = url_headers[0].end()
+    comments_start, comments_end = comment_headers[0].span() if comment_headers else (len(text), len(text))
+    if url_end > comments_start:
         raise CheckError("issue body fields are not in template order")
 
-    url_section = text[url_header.end():comment_header.start()]
+    url_section = text[url_end:comments_start]
     urls = re.findall(r"https?://\S+", url_section)
     prefix = ""
     if not urls:
@@ -112,7 +126,7 @@ def parse_issue_body(body: str) -> IssueFields:
     if not is_public_hostname(parts.hostname):
         raise CheckError("the URL host is an IP address, localhost or not a public domain name")
 
-    comments = text[comment_header.end():].strip()
+    comments = text[comments_end:].strip()
     return IssueFields(url=url, comments=comments)
 
 

@@ -77,6 +77,17 @@ class IssueBodyTests(unittest.TestCase):
         fields = amc.parse_issue_body(body("\nwww.exolife.science\n"))
         self.assertEqual(fields.url, "https://www.exolife.science")
 
+    def test_deleted_comments_field_reads_as_empty(self):
+        head = "**Please do not remove the `[new]` tag.**\n\nURL link for the meeting:\n"
+        fields = amc.parse_issue_body(head + "\nhttps://a.example/x ")
+        self.assertEqual((fields.url, fields.comments), ("https://a.example/x", ""))
+        for tail in ("https://a.example/x\nnice meeting", "https://a.example/x\nhttps://b.example/y", ""):
+            with self.subTest(tail=tail), self.assertRaises(amc.CheckError):
+                amc.parse_issue_body(head + tail)
+        for above in ("sent by Dominika\n", "https://b.example/y\n"):
+            with self.subTest(above=above), self.assertRaises(amc.CheckError):
+                amc.parse_issue_body(above + head + "https://a.example/x")
+
     def test_ambiguous_bodies_rejected(self):
         bad = [
             body("\nhttps://a.example/x https://b.example/y\n"),  # two URLs
@@ -90,6 +101,8 @@ class IssueBodyTests(unittest.TestCase):
             body("\nhttps://user:pw@a.example/x\n"),
             body("\nhttps://a.example/x`id`\n"),
             body() + "\nURL link for the meeting: https://b.example/\n",  # duplicated field
+            body() + "\nComments to show on the calendar table: x\n",  # duplicated comments field
+            "Comments to show on the calendar table:\nURL link for the meeting: https://a.example/x\n",  # wrong order
         ]
         for text in bad:
             with self.subTest(text=text), self.assertRaises(amc.CheckError):

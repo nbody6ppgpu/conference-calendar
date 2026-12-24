@@ -106,7 +106,9 @@ jobs:
             ${{ github.event.issue.body }}
 
             Add one entry to `data/conferences.yml` for the meeting linked in
-            this issue. Include `other_deadlines: []` when the official site
+            this issue. Its `id` must be a lowercase hyphenated slug ending
+            in `-YYYY`, the meeting's 4-digit year (e.g. `silk-road-15-2027`), even where older entries of the same series
+            lack it; otherwise the automatic merge is refused. Include `other_deadlines: []` when the official site
             announces no non-registration/non-abstract deadline; otherwise
             use `type`, `label`, and `date` items as described in `AGENTS.md`,
             leaving `date` empty for an announced but undated milestone. Put

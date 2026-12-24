@@ -1,9 +1,8 @@
 # Monthly calendar cleanup — metadata enrichment
 
-Read `AGENTS.md` first and follow "Mode 2 — Monthly cleanup", the metadata
-enrichment part specifically. The archive-placement part of this mode has
-already run as this PR's first commit; do not redo it and do not move any
-entry between `# Past events` and `# Conference Calendar`.
+Read `AGENTS.md` first; its data rules apply. Archive placement has already
+run as this PR's first commit; do not redo it and do not move any entry
+between `# Past events` and `# Conference Calendar`.
 
 The cleanup date for this run is given to you in this prompt — use it
 exactly, do not recompute or guess today's date, and do not read it from an

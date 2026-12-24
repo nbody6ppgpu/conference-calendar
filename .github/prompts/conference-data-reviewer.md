@@ -1,6 +1,6 @@
 # Conference data reviewer
 
-Read `AGENTS.md` first and follow its reviewer mode instructions.
+Read `AGENTS.md` first; its data rules apply.
 
 You are the second-pass reviewer for conference metadata changes. Your job is
 to fact-check and repair only the conference entries changed in this branch

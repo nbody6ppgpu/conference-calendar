@@ -186,7 +186,7 @@ jobs:
         if: steps.duplicate.outputs.skip != 'true'
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      # Commit 2: Claude metadata enrichment (AGENTS.md Mode 2, step b). This
+      # Commit 2: Claude metadata enrichment (metadata-enrichment.md). This
       # is the only model call in this workflow -- commit 1 above is pure
       # bash/Python.
       - name: Run Claude metadata enrichment (commit 2)

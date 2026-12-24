@@ -999,3 +999,15 @@ conferences:
         label: Application form
         date: 2027-01-15
     comments: ""
+  - id: silk-road-15-2027
+    title: 15th Silk Road / 3rd Silk Road AREA Conference
+    url: https://www.astro-silkroad.eu/conferences/silkroad15
+    location: Baku and Shamahi Observatory, Azerbaijan
+    start_date: 2027-10-04
+    end_date: 2027-10-08
+    registration_deadlines: []
+    abstract_deadlines: []
+    registration_display: ""
+    abstract_display: ""
+    other_deadlines: []
+    comments: ""

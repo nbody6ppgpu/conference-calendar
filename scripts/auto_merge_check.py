@@ -666,6 +666,24 @@ def title_match(a: str, b: str) -> bool:
     return len(ta & tb) / len(ta | tb) >= 0.8
 
 
+def defines_short_name(page_text: str, a: str, b: str) -> bool:
+    """The page itself equates the two titles: "MODEST (short for <full name>)" or "<full name> (MODEST)".
+
+    Years are ignored, but must not conflict. The short one must be a single name.
+    """
+    year = r"(?:19|20)\d{2}"
+    years = [set(re.findall(rf"(?<!\d){year}(?!\d)", t)) for t in (a, b)]
+    if years[0] and years[1] and years[0] != years[1]:
+        return False
+    a, b = (" ".join(re.sub(rf"(?<!\d){year}(?!\d)", " ", normalize_text(t)).split()) for t in (a, b))
+    short, full = sorted((a, b), key=len)
+    if not re.fullmatch(r"\w{3,}", short) or len(content_tokens(full)) < 3:
+        return False
+    s, f = re.escape(short), re.escape(full)
+    gap = r"\s*[(:,-]?\s*(?:(?:is )?short for |stands for |acronym (?:of|for) )?"
+    return bool(re.search(rf"(?<!\w){s}{gap}{f}(?!\w)|(?<!\w){f}\s*\(\s*{s}(?!\w)", page_text))
+
+
 def location_match(pr: str, reviewer: str) -> bool:
     """One of the two may be more detailed ("Fukuoka, Japan" / "Kyushu University, Fukuoka, Japan")."""
     tp, tr = content_tokens(pr), content_tokens(reviewer)
@@ -930,6 +948,10 @@ def compare_verdict(conf: Conference, verdict: object, verifier: EvidenceVerifie
             if tr and tr <= tp:
                 verifier.verify(evidence)  # make sure the cited pages are fetched
                 equal = page_wide = tp <= verifier.page_tokens()
+            if not equal and tr and tp:
+                verifier.verify(evidence)
+                equal = page_wide = any(defines_short_name(html_to_text(page), pr_val, rev_val)
+                                        for page in verifier.cache.values() if isinstance(page, str))
         # Page-wide token coverage is stronger than the per-quote share, so it replaces it.
         finish(name, pr_val, rev_val, equal, bool(tokens(pr_val) or tokens(rev_val)), evidence,
                text_for_share=None if page_wide else rev_val,

@@ -626,6 +626,17 @@ class ComparisonTests(unittest.TestCase):
         # "registration" is on the fetched page, so a word the reviewer omitted is accepted.
         self.assertEqual(self.failed(self.run_compare(self.make(), conf)), [])
 
+    def test_short_name_defined_on_the_page(self):
+        f = amc.defines_short_name
+        full = "Modeling and Observing Dense Stellar System 2028"
+        page = amc.normalize_text("Rome, 2028 Modest (short for Modeling and Observing Dense Stellar System) is a conference")
+        self.assertTrue(f(page, "MODEST 2028", full))
+        self.assertTrue(f(page, full, "MODEST 2028"))
+        self.assertTrue(f("modeling and observing dense stellar system (modest)", "MODEST", full))
+        self.assertFalse(f(page, "MODEST 2027", full))  # another edition
+        self.assertFalse(f(page, "Rome 2028", full))  # on the page, but not its short name
+        self.assertFalse(f("modest people. modeling and observing dense stellar system", "MODEST 2028", full))
+
     def test_location_rule(self):
         m = amc.location_match
         self.assertTrue(m("Heidelberg, Germany", "Heidelberg"))

@@ -108,7 +108,8 @@ jobs:
             Add one entry to `data/conferences.yml` for the meeting linked in
             this issue. Its `id` must be a lowercase hyphenated slug ending
             in `-YYYY`, the meeting's 4-digit year (e.g. `silk-road-15-2027`), even where older entries of the same series
-            lack it. Include `other_deadlines: []` when the official site
+            lack it. For `title`, use the meeting's full official name, preceded by
+            its acronym if it has one, not the acronym alone. Include `other_deadlines: []` when the official site
             announces no non-registration/non-abstract deadline; otherwise
             use `type`, `label`, and `date` items as described in `AGENTS.md`,
             leaving `date` empty for an announced but undated milestone. Put

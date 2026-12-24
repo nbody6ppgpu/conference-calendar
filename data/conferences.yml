@@ -999,3 +999,15 @@ conferences:
         label: Application form
         date: 2027-01-15
     comments: ""
+  - id: modest-28-2028
+    title: "MODEST-28: Modeling and Observing Dense Stellar Systems 2028"
+    url: https://sites.google.com/uniroma1.it/modest2028/home
+    location: Sapienza University of Rome, Rome, Italy
+    start_date: ""
+    end_date: ""
+    registration_deadlines: []
+    abstract_deadlines: []
+    registration_display: ""
+    abstract_display: ""
+    other_deadlines: []
+    comments: ""

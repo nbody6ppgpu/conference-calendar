@@ -56,16 +56,16 @@ ENTRY_KEYS = frozenset(
         "registration_display", "abstract_display", "comments",
     }
 )
-ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*-\d{4}")
+ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 URL_SAFE_RE = re.compile(r"^https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%\-]+$")
 MIN_QUOTE_LEN = 15
-MIN_DATE_QUOTE_LEN = 10  # a full numeric date such as 5/1/2027 or 2027-01-05
+MIN_DATE_QUOTE_LEN = 10  # a full date such as 5/1/2027 or 7-18 June 2027
 
 URL_HEADER_RE = re.compile(r"URL link for the meeting\s*:", re.I)
 COMMENTS_HEADER_RE = re.compile(r"Comments to show on the calendar table\s*(?:\([^)\n]*\))?\s*:", re.I)
 
-# The template's own reminder line, the only text expected above the URL field.
-TEMPLATE_PREFIX_RE = re.compile(r"\s*(?:\*\*Please do not remove the `\[new\]` tag[^\n]*\*\*)?\s*")
+# The template's own reminder line.
+TEMPLATE_NOTE_RE = re.compile(r"\*\*Please do not remove the `\[new\]` tag[^\n]*\*\*")
 
 
 class CheckError(Exception):
@@ -80,54 +80,74 @@ class CheckError(Exception):
 class IssueFields:
     url: str
     comments: str
+    ignored: str = ""
+
+
+_MD_LINK_RE = re.compile(r"\[([^\]\n]*)\]\(((?:https?://|www\.)\S+)\)")
+_URL_RE = re.compile(r"(?:https?://|(?<![\w/.@-])www\.)[^\s<>\]\"，。；、]+")
+
+
+def _unlink(text: str) -> str:
+    """[label](url) -> "label url"; [url](url) -> "url"."""
+    return _MD_LINK_RE.sub(lambda m: m[2] if m[1].strip() == m[2] else f"{m[1]} {m[2]}", text)
+
+
+def _find_urls(text: str) -> list[tuple[str, str]]:
+    """Distinct (url, spelling in the text) pairs in order; a bare "www.example.org" is read as https."""
+    found: dict[str, str] = {}
+    for raw in _URL_RE.findall(text):
+        raw = raw.rstrip(".,;:!?*")
+        while raw.endswith(")") and raw.count(")") > raw.count("("):
+            raw = raw[:-1].rstrip(".,;:!?*")
+        found.setdefault(raw if raw.startswith("http") else "https://" + raw, raw)
+    return list(found.items())
+
+
+def _same_or_subpage(a: str, b: str) -> bool:
+    """One URL is the other, or a page below it (home page and its /register), either way round."""
+    a, b = _norm_url(a), _norm_url(b)
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
 
 
 def parse_issue_body(body: str) -> IssueFields:
-    """Parse the "Add a new meeting" template body; raise CheckError if ambiguous.
+    """Find the meeting URL and the comments in an issue body; raise CheckError if ambiguous.
 
-    Submitters often delete the trailing comments field when they have nothing
-    to say; that reads as empty comments. The URL field then runs to the end of
-    the body, so any other text there is still refused below, and so is text
-    above it (a remark moved there would otherwise be dropped silently).
+    Deliberately lenient about form: either template heading may be missing and
+    the URL may sit among other text (a pasted announcement, say). Only the
+    comments field ever yields comments; other text is returned as `ignored` so
+    that it can be mentioned on the PR rather than vanish.
     """
     text = (body or "").replace("\r\n", "\n").replace("\r", "\n")
     url_headers = list(URL_HEADER_RE.finditer(text))
     comment_headers = list(COMMENTS_HEADER_RE.finditer(text))
-    if len(url_headers) != 1:
-        raise CheckError(f"expected exactly one URL field in the issue body, found {len(url_headers)}")
-    if len(comment_headers) > 1:
-        raise CheckError(f"expected at most one comments field in the issue body, found {len(comment_headers)}")
-    if not comment_headers and not TEMPLATE_PREFIX_RE.fullmatch(text[:url_headers[0].start()]):
-        raise CheckError("there is text above the URL field and no comments field")
-    url_end = url_headers[0].end()
+    if len(url_headers) > 1 or len(comment_headers) > 1:
+        raise CheckError("the issue body contains a template field more than once")
+    url_start, url_end = url_headers[0].span() if url_headers else (0, 0)
     comments_start, comments_end = comment_headers[0].span() if comment_headers else (len(text), len(text))
     if url_end > comments_start:
         raise CheckError("issue body fields are not in template order")
 
-    url_section = text[url_end:comments_start]
-    urls = re.findall(r"https?://\S+", url_section)
-    prefix = ""
+    url_section = _unlink(text[url_end:comments_start])
+    urls = _find_urls(url_section)
     if not urls:
-        # Submitters often paste a bare "www.example.org"; accept that one
-        # form (and only it) and read it as https.
-        urls = re.findall(r"(?<!\S)www\.\S+", url_section)
-        prefix = "https://"
-    if len(urls) != 1:
-        raise CheckError(f"expected exactly one URL in the URL field, found {len(urls)}")
-    url = prefix + urls[0].rstrip(".,;")
-    leftover = url_section.replace(urls[0], "", 1).strip()
-    if leftover:
-        raise CheckError("the URL field contains text besides a single URL")
-    if not URL_SAFE_RE.match(url):
-        raise CheckError("the URL contains characters that are not allowed")
-    parts = urlsplit(url)
-    if not parts.hostname or "@" in parts.netloc:
-        raise CheckError("the URL has no usable host or contains credentials")
-    if not is_public_hostname(parts.hostname):
-        raise CheckError("the URL host is an IP address, localhost or not a public domain name")
+        raise CheckError("no meeting URL found in the issue")
+    url, spelling = urls[0]
+    for candidate, _ in urls:
+        if not URL_SAFE_RE.match(candidate):
+            raise CheckError("the URL contains characters that are not allowed")
+        parts = urlsplit(candidate)
+        if not parts.hostname or "@" in parts.netloc:
+            raise CheckError("the URL has no usable host or contains credentials")
+        if not is_public_hostname(parts.hostname):
+            raise CheckError("the URL host is an IP address, localhost or not a public domain name")
+        if not _same_or_subpage(url, candidate):
+            raise CheckError("the issue links to several different pages; cannot tell which is the meeting's")
 
-    comments = text[comments_end:].strip()
-    return IssueFields(url=url, comments=comments)
+    above = TEMPLATE_NOTE_RE.sub("", text[:url_start])
+    beside = TEMPLATE_NOTE_RE.sub("", url_section).replace(spelling, "", 1)
+    ignored = _collapse(f"{above} {beside}")
+    return IssueFields(url=url, comments=text[comments_end:].strip(),
+                       ignored=ignored if re.search(r"\w", ignored) else "")
 
 
 def _collapse(value: str) -> str:
@@ -308,11 +328,14 @@ def check_diff(
         errors.append("the new entry does not have exactly the expected set of keys")
 
     if not ID_RE.fullmatch(new_id):
-        errors.append(f"id {new_id!r} is not a lowercase hyphenated slug ending in a 4-digit year")
+        errors.append(f"id {new_id!r} is not a lowercase hyphenated slug")
     conf = head_confs.get(new_id)
     if conf is None:
         errors.append("the new entry could not be loaded")
         return errors, None
+    # The year in the id is only indispensable when nothing else states it.
+    if _stem_and_year(conf)[1] is None:
+        errors.append(f"id {new_id!r} has no year and the entry has no start_date")
     if not comments_match(conf.comments, issue_comments):
         errors.append("entry comments differ from the issue's comments field")
     if not conf.url or not host_of(conf.url) or host_of(conf.url) != host_of(issue_url):
@@ -337,6 +360,20 @@ def _norm_title(title: str) -> str:
     return " ".join(sorted(re.findall(r"\w+", unicodedata.normalize("NFKC", title).casefold())))
 
 
+def _stem_and_year(conf: Conference) -> tuple[str, str | None]:
+    """Split "name-2027"; an id without a year takes it from start_date, if any."""
+    m = re.fullmatch(r"(.+)-((?:19|20)\d{2})", conf.id)
+    if m:
+        return m[1], m[2]
+    return conf.id, str(conf.start_date.year) if conf.start_date else None
+
+
+def _same_edition_year(a: Conference, b: Conference) -> bool:
+    """A postponed meeting keeps its id, so its id year and its start year may differ; either counts."""
+    years = [{_stem_and_year(c)[1], str(c.start_date.year) if c.start_date else None} - {None} for c in (a, b)]
+    return bool(years[0] & years[1])
+
+
 def _duplicate_errors(new: Conference, existing: list[Conference]) -> list[str]:
     """Reject a new entry that repeats an existing one (past entries and placeholders included).
 
@@ -344,13 +381,14 @@ def _duplicate_errors(new: Conference, existing: list[Conference]) -> list[str]:
     same URL, or the same title and year, never is.
     """
     errors = []
-    new_year, new_stem = new.id[-4:], new.id[:-5]
+    new_stem = _stem_and_year(new)[0]
     for old in existing:
+        old_stem = _stem_and_year(old)[0]
         if new.url and _norm_url(new.url) == _norm_url(old.url):
             errors.append(f"duplicate of {old.id}: same url")
-        elif _norm_title(new.title) == _norm_title(old.title) and new_year == old.id[-4:]:
+        elif _norm_title(new.title) == _norm_title(old.title) and _same_edition_year(new, old):
             errors.append(f"duplicate of {old.id}: same title and year")
-        elif new_stem == old.id[:-5] and new_year == old.id[-4:]:
+        elif new_stem == old_stem and _same_edition_year(new, old):
             errors.append(f"duplicate of {old.id}: same id stem and year")
     return errors
 
@@ -363,7 +401,7 @@ def run_gate(pr: dict, issue: dict, commits: list[tuple[str, str]], changed_file
              base_path: str, head_path: str, trusted_logins: set[str], today: date) -> dict:
     reasons: list[str] = []
     result = {"eligible": False, "reasons": reasons, "issue_number": "", "meeting_url": "",
-              "head_sha": "", "entry_id": "", "issue_comments": ""}
+              "head_sha": "", "entry_id": "", "issue_comments": "", "ignored_text": ""}
     head = pr.get("head") or {}
     base = pr.get("base") or {}
     ref = head.get("ref") or ""
@@ -414,6 +452,7 @@ def run_gate(pr: dict, issue: dict, commits: list[tuple[str, str]], changed_file
             fields = parse_issue_body(issue.get("body") or "")
             result["meeting_url"] = fields.url
             result["issue_comments"] = fields.comments
+            result["ignored_text"] = fields.ignored
         except CheckError as exc:
             reasons.append(f"issue body: {exc}")
     if fields is not None and changed_files == [DATA_FILE]:
@@ -445,8 +484,8 @@ def html_to_text(raw_html: str) -> str:
 
 def quote_in_page(quote: str, raw_html: str) -> bool:
     q = normalize_text(quote)
-    # A bare "30/04/2027:" is a legitimate, specific quote; anything else short is too weak.
-    if len(q) < MIN_QUOTE_LEN and not (len(q) >= MIN_DATE_QUOTE_LEN and has_numeric_date(q)):
+    # A bare "30/04/2027:" or "7-18 June 2027" is a legitimate, specific quote; anything else short is too weak.
+    if len(q) < MIN_QUOTE_LEN and not (len(q) >= MIN_DATE_QUOTE_LEN and has_full_date(q)):
         return False
     # Whitespace-insensitive: inline tags such as <b> may or may not add a space.
     squash = lambda value: re.sub(r"\s+", "", value)
@@ -538,6 +577,13 @@ class EvidenceVerifier:
                 out |= tokens(html_to_text(page))
         return frozenset(out)
 
+    def has_phrase(self, phrase: str) -> bool:
+        """The phrase (three words or more) appears verbatim on a fetched official page."""
+        wanted = normalize_text(phrase)
+        return len(wanted.split()) >= 3 and any(
+            re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", html_to_text(page))
+            for page in self.cache.values() if isinstance(page, str))
+
     def slash_order(self, url: str) -> str | None:
         """Slash-date convention of a fetched page ("dmy", "mdy" or None when it does not say)."""
         page = self.cache.get(url)
@@ -568,7 +614,8 @@ class EvidenceVerifier:
                 self.verified_quotes.append(quote)
             else:
                 problems.append(f"quote not found at {url}: {quote[:60]!r}")
-        return EvidenceResult(not problems, quotes, problems, orders)
+        # Unverifiable items simply do not count; callers judge the value on the verified quotes alone.
+        return EvidenceResult(bool(quotes), quotes, problems, orders)
 
 
 # --------------------------------------------------------------------------
@@ -584,6 +631,11 @@ MONTHS = {
     9: ("september", "sept", "sep"), 10: ("october", "oct"), 11: ("november", "nov"), 12: ("december", "dec"),
 }
 SHARE_THRESHOLD = 0.6
+# Display text made only of these ("To be announced", "Details coming soon") states no fact that needs a quote.
+_PLACEHOLDER_WORDS = frozenset(
+    "tba tbd tbc be will announced confirmed determined published available soon shortly later coming "
+    "details information date dates deadline registration abstract submission".split()
+)
 
 
 def tokens(value: str) -> frozenset[str]:
@@ -615,11 +667,16 @@ def title_match(a: str, b: str) -> bool:
 
 
 def location_match(pr: str, reviewer: str) -> bool:
-    """The PR location must cover everything the reviewer found (superset of tokens)."""
+    """One of the two may be more detailed ("Fukuoka, Japan" / "Kyushu University, Fukuoka, Japan")."""
     tp, tr = content_tokens(pr), content_tokens(reviewer)
-    if not tr:
-        return not tp
-    return tr <= tp
+    if not tr or not tp:
+        return not tr and not tp
+    if tr <= tp:
+        return True
+    # The PR may leave out whole comma-separated parts (the venue), but not half a name (York / New York).
+    segments = lambda value: {s for part in value.split(",") if (s := content_tokens(part))}
+    sp, sr = segments(pr), segments(reviewer)
+    return sp <= sr and len(sp) >= min(2, len(sr))
 
 
 def digit_runs(value: str) -> set[str]:
@@ -677,6 +734,15 @@ def has_numeric_date(text: str) -> bool:
     return any(pattern.search(text) for pattern, _ in _NUMERIC_DATES)
 
 
+def has_full_date(text: str) -> bool:
+    """A numeric date, or a day next to a month name plus a year."""
+    if has_numeric_date(text):
+        return True
+    names = "|".join(n for group in MONTHS.values() for n in group)
+    return bool(re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", text)) and bool(
+        re.search(rf"{_NUM}(?!\d)\s*(?:of\s+)?(?:{names})(?![a-z])|(?<![a-z])(?:{names})\.?\s*{_NUM}(?!\d)", text))
+
+
 def slash_convention(page: str) -> str | None:
     """"dmy" / "mdy" when the page's own a/b/YYYY dates prove the order, else None (ambiguous)."""
     first_big = second_big = False
@@ -717,6 +783,10 @@ def _chinese_patterns(mo: int, d: int) -> list[str]:
     return [rf"(?<!\d){mo}\s*月\s*{day}(?:{rng}{other})?", rf"(?<!\d){mo}\s*月\s*{other}{rng}{day}"]
 
 
+_WEEKDAY_RE = re.compile(
+    r"\(?\b(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\b\.?\)?,?")
+
+
 def quote_supports_date(quote: str, iso: str, slash_order: str | None = None) -> bool:
     """The quote must carry the full date: day, month (adjacent to the day) and the year.
 
@@ -731,8 +801,15 @@ def quote_supports_date(quote: str, iso: str, slash_order: str | None = None) ->
                 return True
     if y not in {int(x) for x in re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", q)}:
         return False
+    q = " ".join(_WEEKDAY_RE.sub(" ", q).split())  # "December 8 (Tue) - 10 (Thu), 2026"
     patterns = _month_name_patterns(d, MONTHS[mo]) + _chinese_patterns(mo, d)
-    return any(re.search(p, q) for p in patterns)
+    # "2028 dates TBA; December 8 - 10, 2026" is no evidence for 2028: a year right after the date wins.
+    for pattern in patterns:
+        for m in re.finditer(pattern, q):
+            own_year = re.match(r"[\s,]*((?:19|20)\d{2})(?!\d)", q[m.end():])
+            if own_year is None or int(own_year[1]) == y:
+                return True
+    return False
 
 
 def _dates_supported(dates: set[str], quotes: list[str], orders: list[str | None] | None = None) -> bool:
@@ -798,10 +875,17 @@ def compare_verdict(conf: Conference, verdict: object, verifier: EvidenceVerifie
             return None
         return item["value"], item.get("evidence")
 
+    def label_ok(label: str, type_: str, iso: str, quotes: list[str], rev_labels: list[tuple[str, str, str]]) -> bool:
+        """Labels are the extractor's own wording, so the reviewer's label for the same type and date may back it."""
+        if label_supported(label, quotes, type_):
+            return True
+        same = [text for text, t, d in rev_labels if (t, d) == (type_, iso)]
+        return bool(same) and label_supported(label, same, type_)
+
     def finish(name: str, pr_val: object, rev_val: object, equal: bool, relied: bool, evidence: object,
                date_set: set[str] | None = None, text_for_share: str | None = None,
-               page_fallback: frozenset[str] | None = None, labels: list[tuple[str, str]] | None = None,
-               extra_tokens: frozenset[str] | None = None) -> None:
+               page_fallback: frozenset[str] | None = None, labels: list[tuple[str, str, str]] | None = None,
+               extra_tokens: frozenset[str] | None = None, rev_labels: list[tuple[str, str, str]] | None = None) -> None:
         pr_s, rev_s = _fmt(pr_val), _fmt(rev_val)
         if not equal:
             rows.append(Row(name, pr_s, rev_s, False, "values differ"))
@@ -814,7 +898,7 @@ def compare_verdict(conf: Conference, verdict: object, verifier: EvidenceVerifie
             rows.append(Row(name, pr_s, rev_s, False, "evidence not verified: " + "; ".join(res.problems)))
         elif date_set is not None and not _dates_supported(date_set, res.quotes, res.orders):
             rows.append(Row(name, pr_s, rev_s, False, "no verified quote carries each date's day, month and year"))
-        elif (bad_label := next((l for l, t in labels or [] if not label_supported(l, res.quotes, t)), None)) is not None:
+        elif (bad_label := next((l for l, t, d in labels or [] if not label_ok(l, t, d, res.quotes, rev_labels or [])), None)) is not None:
             rows.append(Row(name, pr_s, rev_s, False, f"label not supported by evidence: {bad_label!r}"))
         elif extra_tokens and not extra_tokens <= (
                 tokens(" ".join(normalize_text(q) for q in res.quotes)) | verifier.page_tokens()):
@@ -880,7 +964,8 @@ def compare_verdict(conf: Conference, verdict: object, verifier: EvidenceVerifie
             continue
         pr_dates = {d.date.isoformat() for d in pr_list}
         finish(name, pr_dates, rev_dates, pr_dates == rev_dates, bool(pr_dates or rev_dates), evidence, pr_dates | rev_dates,
-               labels=[(d.label, "") for d in pr_list])
+               labels=[(d.label, "", d.date.isoformat()) for d in pr_list],
+               rev_labels=[(str(d.get("label", "")), "", _iso(d["date"])) for d in rev_val])
 
     got = field_of("other_deadlines")
     if got is not None:
@@ -896,7 +981,8 @@ def compare_verdict(conf: Conference, verdict: object, verifier: EvidenceVerifie
             pr_set = Counter((d.type, d.date.isoformat() if d.date else "") for d in conf.other_deadlines)
             fmt = lambda s: [f"{t}:{d or 'undated'}" for t, d in s.elements()]
             finish("other_deadlines", fmt(pr_set), fmt(rev_set), pr_set == rev_set, bool(pr_set or rev_set), evidence,
-                   {d for _, d in (pr_set + rev_set)}, labels=[(d.label, d.type) for d in conf.other_deadlines])
+                   {d for _, d in (pr_set + rev_set)}, labels=[(d.label, d.type, d.date.isoformat() if d.date else "") for d in conf.other_deadlines],
+                   rev_labels=[(str(d.get("label", "")), d["type"], _iso(d["date"])) for d in rev_val])
 
     for name, pr_text in (("registration_display", conf.registration_display), ("abstract_display", conf.abstract_display)):
         got = field_of(name)
@@ -922,10 +1008,10 @@ def compare_verdict(conf: Conference, verdict: object, verifier: EvidenceVerifie
         if missing:
             rows.append(Row(name, pr_text, rev_val, False,
                             f"digits not in this field's verified quotes: {', '.join(sorted(missing))}"))
-        elif share < SHARE_THRESHOLD:
+        elif share < SHARE_THRESHOLD and not content_tokens(pr_text) <= _PLACEHOLDER_WORDS and not verifier.has_phrase(pr_text):
             rows.append(Row(name, pr_text, rev_val, False, "verified quotes cover too few of the text's words"))
         else:
-            rows.append(Row(name, pr_text, rev_val, True, "digits and words backed by this field's verified quotes"))
+            rows.append(Row(name, pr_text, rev_val, True, "digits and wording backed by the official pages"))
     return rows
 
 
@@ -984,6 +1070,7 @@ def cmd_diff_check(args: argparse.Namespace) -> int:
 
 def cmd_compare(args: argparse.Namespace) -> int:
     rows: list[Row]
+    gate = None
     try:
         gate = _load_json(args.gate_json)
         conf = next((c for c in load_conferences(args.head_data) if c.id == gate["entry_id"]), None)
@@ -997,6 +1084,10 @@ def cmd_compare(args: argparse.Namespace) -> int:
     except Exception as exc:  # fail closed, but still leave a result table behind
         rows = [Row("review", "", "", False, f"comparison crashed: {type(exc).__name__}")]
     table = render_table(rows)
+    ignored = " ".join(str(gate.get("ignored_text") or "").replace("`", "'").split()) if isinstance(gate, dict) else ""
+    if ignored:
+        table += ("\n\nNot used, because it was outside the issue's comments field "
+                  f"(add it to `comments` by hand if it was meant for the calendar): `{ignored[:300]}`" + (" (cut short; see the issue)" if len(ignored) > 300 else "") + "\n")
     Path(args.table_output).write_text(table, encoding="utf-8")
     print(table)
     return 0 if rows and all(r.ok for r in rows) else 1

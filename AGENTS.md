@@ -114,7 +114,9 @@ has an "URL link for the meeting" field and a "Comments to show on the
 calendar table" field.
 
 - Take the conference URL from the "URL link for the meeting" field and
-  EXPLORE it.
+  EXPLORE it. The form is loose: a missing field heading, a deleted comments
+  field, or announcement text around the link is fine. Use such extra text
+  neither as a source of facts nor as `comments`.
 - Write `comments` only if the issue's comments field is non-empty — copy it
   as given; that field is the only thing that ever authorizes a `comments`
   value for a new entry.

@@ -13,4 +13,4 @@ assignees: ''
 URL link for the meeting:
 
 
-Comments to show on the calendar table (e.g., special reason why it is interesting?):
+Comments to show on the calendar table (optional; e.g., special reason why it is interesting?):

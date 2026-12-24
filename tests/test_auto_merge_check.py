@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import argparse
+import contextlib
+import io
+import json
 import sys
 import tempfile
 import unittest
@@ -77,25 +81,44 @@ class IssueBodyTests(unittest.TestCase):
         fields = amc.parse_issue_body(body("\nwww.exolife.science\n"))
         self.assertEqual(fields.url, "https://www.exolife.science")
 
-    def test_deleted_comments_field_reads_as_empty(self):
+    def test_missing_fields_and_surrounding_text_accepted(self):
         head = "**Please do not remove the `[new]` tag.**\n\nURL link for the meeting:\n"
-        fields = amc.parse_issue_body(head + "\nhttps://a.example/x ")
-        self.assertEqual((fields.url, fields.comments), ("https://a.example/x", ""))
-        for tail in ("https://a.example/x\nnice meeting", "https://a.example/x\nhttps://b.example/y", ""):
-            with self.subTest(tail=tail), self.assertRaises(amc.CheckError):
-                amc.parse_issue_body(head + tail)
-        for above in ("sent by Dominika\n", "https://b.example/y\n"):
-            with self.subTest(above=above), self.assertRaises(amc.CheckError):
-                amc.parse_issue_body(above + head + "https://a.example/x")
+        url = "https://a.example/x"
+        cases = {
+            head + "\n" + url + " ": "",  # comments field deleted
+            url: "",  # just the link
+            "Please add " + url + ".": "Please add .",
+            head + url + "\nnice meeting": "nice meeting",
+            "sent by Dominika\n" + head + url: "sent by Dominika",
+            head + f"[{url}]({url})": "",  # markdown link
+            head + f"<{url}>": "",
+            head + url + "，谢谢": "谢谢",
+            head + url + "\nregister at https://a.example/x/register": "register at https://a.example/x/register",
+        }
+        for text, ignored in cases.items():
+            with self.subTest(text=text):
+                fields = amc.parse_issue_body(text)
+                self.assertEqual((fields.url, fields.comments), (url, ""))
+                self.assertEqual(fields.ignored.lstrip("，"), ignored)
+        self.assertEqual(amc.parse_issue_body(head + "[Meeting](https://a.example/meeting_(2027))").url,
+                         "https://a.example/meeting_(2027)")
+        for text in (head, head + url + "\nhttps://b.example/y",  # no URL / two sites
+                     head + "https://a.example/event/111/ (last year)\nhttps://a.example/event/222/",
+                     head + "www.a.example\nsee https://b.example/"):
+            with self.subTest(text=text), self.assertRaises(amc.CheckError):
+                amc.parse_issue_body(text)
+
+    def test_announcement_around_bare_url(self):
+        fields = amc.parse_issue_body(body("\n\nwww.exolife.science\n\nWe are pleased to announce ExoLife 2027\n"))
+        self.assertEqual((fields.url, fields.comments), ("https://www.exolife.science", ""))
+        self.assertEqual(fields.ignored, "We are pleased to announce ExoLife 2027")
 
     def test_ambiguous_bodies_rejected(self):
         bad = [
             body("\nhttps://a.example/x https://b.example/y\n"),  # two URLs
-            body("\nsee https://a.example/x\n"),  # extra text
             body("\n\n"),  # no URL
             body("\nexolife.science\n"),  # bare host without www.
             body("\nwww.a.example www.b.example\n"),  # two bare URLs
-            body("\nsee www.a.example\n"),  # extra text
             "no template at all",
             body("\nftp://a.example/x\n"),
             body("\nhttps://user:pw@a.example/x\n"),
@@ -170,10 +193,18 @@ class DiffCheckTests(unittest.TestCase):
         self.assertTrue(any("host" in e for e in self.check(head)[0]))
 
     def test_bad_ids(self):
-        for bad in ("Example-2027", "example-meeting", "example_meeting-2027"):
+        for bad in ("Example-2027", "example_meeting-2027"):
             with self.subTest(bad=bad):
                 errors, _ = self.check(BASE + entry(bad))
                 self.assertTrue(any("slug" in e for e in errors), errors)
+
+    def test_year_may_come_from_start_date(self):
+        self.assertEqual(self.check(BASE + entry("example-meeting-15"))[0], [])
+        errors, _ = self.check(BASE + entry("example-meeting-15", start='""', end='""'))
+        self.assertTrue(any("no year" in e for e in errors), errors)
+        # Same stem and year as an existing entry, whichever of the two spells the year out.
+        errors, _ = self.check(BASE + entry("active", title="Other", url="https://example.org/other/"))
+        self.assertTrue(any("same id stem and year" in e for e in errors), errors)
 
     def test_duplicate_id_rejected(self):
         errors, _ = self.check(BASE + entry("active-2027"))
@@ -322,6 +353,36 @@ class ComparisonTests(unittest.TestCase):
 
     def display_verdict(self, value, quote):
         return self.make(registration_display={"value": value, "evidence": [{"url": self.URL, "quote": quote}]})
+
+    def test_placeholder_display_needs_no_word_coverage_but_facts_do(self):
+        for text, ok in (("To be announced", True), ("Registration details coming soon", True),
+                         ("Closes end of March", False), ("October", False), ("Registration closed", False)):
+            with self.subTest(text=text):
+                conf = self.conf(**{'registration_display: ""': f"registration_display: {text}"})
+                rows = self.run_compare(self.display_verdict(text, "Example & Meeting 2027"), conf)
+                self.assertEqual(self.failed(rows), [] if ok else ["registration_display"], amc.render_table(rows))
+
+    def test_label_backed_by_reviewers_label_for_the_same_date_only(self):
+        quote = [{"url": self.URL, "quote": "Registration deadline: 15 January 2027"}]
+        conf = self.conf(**{"other_deadlines: []": "other_deadlines:\n      - type: other\n        label: Application form\n        date: 2027-01-15"})
+        for label, ok in (("Application form", True), ("Conference dinner", False)):
+            with self.subTest(label=label):
+                rows = self.run_compare(self.make(other_deadlines={
+                    "value": [{"type": "other", "label": label, "date": "2027-01-15"}], "evidence": quote}), conf)
+                self.assertEqual(self.failed(rows), [] if ok else ["other_deadlines"], amc.render_table(rows))
+
+    def test_ignored_issue_text_is_reported_in_the_table(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = str(Path(d) / "table.md")
+            ns = argparse.Namespace(
+                gate_json=write(d, "g.json", json.dumps({"entry_id": "gone-2027", "meeting_url": self.URL,
+                                                         "ignored_text": "sent by `Dominika`" + "x" * 300})),
+                head_data=write(d, "h.yml", BASE), verdict=write(d, "v.json", "{}"), table_output=out)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(amc.cmd_compare(ns), 1)
+            table = Path(out).read_text(encoding="utf-8")
+            self.assertIn("sent by 'Dominika'", table)
+            self.assertIn("cut short", table)
 
     def test_invented_year_in_display_fails(self):
         conf = self.conf(**{'registration_display: ""': 'registration_display: Registration deadline 15 January 2028'})
@@ -568,7 +629,11 @@ class ComparisonTests(unittest.TestCase):
     def test_location_rule(self):
         m = amc.location_match
         self.assertTrue(m("Heidelberg, Germany", "Heidelberg"))
-        self.assertFalse(m("Heidelberg", "Heidelberg, Germany"))
+        self.assertTrue(m("Fukuoka, Japan", "Kyushu University, Ito Campus, Fukuoka, Japan"))
+        self.assertFalse(m("Tokyo, Japan", "Fukuoka, Japan"))
+        self.assertFalse(m("York", "New York"))
+        self.assertFalse(m("York, USA", "New York, USA"))
+        self.assertFalse(m("Japan", "Fukuoka, Japan"))
         self.assertFalse(m("Heidelberg", ""))
         self.assertTrue(m("", ""))
 
@@ -588,6 +653,31 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(amc.quote_in_page("30/05/2027:", page))
         self.assertTrue(amc.quote_supports_date("30/04/2027:", "2027-04-30"))
         self.assertFalse(amc.quote_supports_date("30/04/2027:", "2027-04-29"))
+
+    def test_weekdays_inside_a_date_range(self):
+        quote = "December 8 (Tue) – 10 (Thu), 2026"
+        self.assertTrue(amc.quote_supports_date(quote, "2026-12-08"))
+        self.assertTrue(amc.quote_supports_date(quote, "2026-12-10"))
+        self.assertFalse(amc.quote_supports_date(quote, "2026-12-09"))
+        for iso in ("2028-12-08", "2028-12-10"):
+            self.assertFalse(amc.quote_supports_date("2028 dates TBA; " + quote, iso))
+        across = "30 December 2026 - 2 January 2027"
+        self.assertTrue(amc.quote_supports_date(across, "2026-12-30"))
+        self.assertTrue(amc.quote_supports_date(across, "2027-01-02"))
+        self.assertTrue(amc.quote_supports_date("Meeting 2027: 7-18 June", "2027-06-18"))
+
+    def test_short_quote_needs_a_full_date(self):
+        page = "<p>7–18 June 2027</p><p>Spain in June 2027</p>"
+        self.assertTrue(amc.quote_in_page("7–18 June 2027", page))
+        self.assertFalse(amc.quote_in_page("in June 2027", page))
+
+    def test_unverifiable_quote_is_dropped_not_fatal(self):
+        url = "https://a.example/x"
+        v = amc.EvidenceVerifier([url], fetch=lambda u: (u, "Meeting on 7-18 June 2027 in Spain"))
+        good, bad = {"url": url, "quote": "7-18 June 2027"}, {"url": url, "quote": "this is not on the page"}
+        res = v.verify([good, bad])
+        self.assertEqual((res.ok, res.quotes), (True, ["7-18 June 2027"]))
+        self.assertFalse(v.verify([bad]).ok)
 
     def test_normalization(self):
         page = "<p>Early&nbsp;bird\n  deadline&mdash;<b>1 Feb</b></p><!-- c -->"
@@ -647,10 +737,6 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(any("different site" in e for e in errors), errors)
 
     def test_compare_cli_crash_still_writes_failure_table(self):
-        import argparse
-        import contextlib
-        import io
-        import json
         with tempfile.TemporaryDirectory() as d:
             gate = write(d, "g.json", json.dumps({"entry_id": "nope", "meeting_url": "https://example.org/"}))
             data = write(d, "c.yml", "conferences:\n  # Past events\n  # Conference Calendar\n" + entry("example-meeting-2027"))

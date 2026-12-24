@@ -626,6 +626,32 @@ class ComparisonTests(unittest.TestCase):
         # "registration" is on the fetched page, so a word the reviewer omitted is accepted.
         self.assertEqual(self.failed(self.run_compare(self.make(), conf)), [])
 
+    def test_title_ignores_plural_and_year_like_edition_number(self):
+        m = amc.title_match
+        a, b = "MODEST-28: Modeling and Observing Dense Stellar Systems 2028", "Modeling and Observing Dense Stellar System 2028"
+        self.assertTrue(m(a, b))
+        self.assertFalse(m(a, b.replace("2028", "2027")))
+        self.assertFalse(m("Galaxy Clusters 2028", "Star Clusters 2028"))
+        self.assertTrue(amc.location_match("Sapienza University of Rome, Rome, Italy", "Rome, 2028"))
+        self.assertFalse(amc.location_match("Milan, Italy", "Rome, 2028"))
+
+    def test_short_place_quote_counts_for_the_location_only(self):
+        page = "<h1>Meeting</h1><p>Rome, 2028</p>"
+        self.assertTrue(amc.quote_in_page("Rome, 2028", page, amc.MIN_PLACE_QUOTE_LEN))
+        self.assertFalse(amc.quote_in_page("Rome, 2028", page))
+        self.assertFalse(amc.quote_in_page("Rome", page, amc.MIN_PLACE_QUOTE_LEN))
+
+    def test_country_added_to_a_verified_city(self):
+        ev = [{"url": self.URL, "quote": "Heidelberg,   Germany"}]
+        verdict = self.make(location={"value": "Heidelberg", "evidence": ev})
+        for location, ok in (("Heidelberg, Deutschland", True), ("Kirchhoff Institute, Heidelberg", False),
+                             ("Mannheim, Deutschland", False)):
+            with self.subTest(location=location):
+                rows = self.run_compare(verdict, self.conf(**{"location: Heidelberg, Germany": f"location: {location}"}))
+                self.assertEqual(self.failed(rows), [] if ok else ["location"], amc.render_table(rows))
+                if ok:
+                    self.assertIn("not stated by the site: Deutschland", amc.render_table(rows))
+
     def test_short_name_defined_on_the_page(self):
         f = amc.defines_short_name
         full = "Modeling and Observing Dense Stellar System 2028"

@@ -42,7 +42,7 @@ Procedure:
    third-party source.
 4. `evidence` is a list of `{url, quote}`. Every non-empty `value` needs at
    least one item. `url` is the exact page you read (same site as the given
-   URL). `quote` is a short verbatim snippet (at least 15 characters, or at
+   URL). `quote` is a short verbatim snippet (at least 15 characters; 8 for `location`; or at
    least 10 if it contains a full date such as `30/04/2027` or `7-18 June 2027`; ideally
    one line) copied from that page's visible text, or from its raw HTML or
    embedded JSON if that is where you found the fact. It must contain the

@@ -59,6 +59,7 @@ ENTRY_KEYS = frozenset(
 ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 URL_SAFE_RE = re.compile(r"^https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%\-]+$")
 MIN_QUOTE_LEN = 15
+MIN_PLACE_QUOTE_LEN = 8  # "Rome, Italy" is all a page may say about the place
 MIN_DATE_QUOTE_LEN = 10  # a full date such as 5/1/2027 or 7-18 June 2027
 
 URL_HEADER_RE = re.compile(r"URL link for the meeting\s*:", re.I)
@@ -482,10 +483,10 @@ def html_to_text(raw_html: str) -> str:
     return normalize_text(re.sub(r"<[^>]*>", " ", raw_html))
 
 
-def quote_in_page(quote: str, raw_html: str) -> bool:
+def quote_in_page(quote: str, raw_html: str, min_len: int = MIN_QUOTE_LEN) -> bool:
     q = normalize_text(quote)
     # A bare "30/04/2027:" or "7-18 June 2027" is a legitimate, specific quote; anything else short is too weak.
-    if len(q) < MIN_QUOTE_LEN and not (len(q) >= MIN_DATE_QUOTE_LEN and has_full_date(q)):
+    if len(q) < min_len and not (len(q) >= MIN_DATE_QUOTE_LEN and has_full_date(q)):
         return False
     # Whitespace-insensitive: inline tags such as <b> may or may not add a space.
     squash = lambda value: re.sub(r"\s+", "", value)
@@ -589,7 +590,7 @@ class EvidenceVerifier:
         page = self.cache.get(url)
         return slash_convention(page) if isinstance(page, str) else None
 
-    def verify(self, evidence: object) -> EvidenceResult:
+    def verify(self, evidence: object, min_len: int = MIN_QUOTE_LEN) -> EvidenceResult:
         problems: list[str] = []
         quotes: list[str] = []
         orders: list[str | None] = []
@@ -608,7 +609,7 @@ class EvidenceVerifier:
             except CheckError as exc:
                 problems.append(str(exc))
                 continue
-            if quote_in_page(quote, page):
+            if quote_in_page(quote, page, min_len):
                 quotes.append(quote)
                 orders.append(self.slash_order(url))
                 self.verified_quotes.append(quote)
@@ -646,6 +647,9 @@ def content_tokens(value: str) -> frozenset[str]:
     return frozenset(t for t in tokens(value) if t not in STOPWORDS)
 
 
+_YEAR_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+
+
 def _year_or_ordinal(token: str) -> bool:
     return bool(re.fullmatch(r"(?:19|20)\d{2}|\d+(?:st|nd|rd|th)", token))
 
@@ -659,11 +663,14 @@ def title_match(a: str, b: str) -> bool:
     years_b = {t for t in tb if re.fullmatch(r"(?:19|20)\d{2}", t)}
     if years_a and years_b and years_a != years_b:
         return False
-    ca = {t for t in ta if not _year_or_ordinal(t)}
-    cb = {t for t in tb if not _year_or_ordinal(t)}
+    # An edition number that just repeats the year ("MODEST-28 ... 2028") and a plural s make no difference.
+    short_years = {y[2:] for y in years_a | years_b}
+    fold = lambda ts: {t[:-1] if len(t) > 4 and t.endswith("s") and not t.endswith("ss") else t
+                       for t in ts if not _year_or_ordinal(t) and t not in short_years}
+    ca, cb = fold(ta), fold(tb)
     if ca == cb:
         return True
-    return len(ta & tb) / len(ta | tb) >= 0.8
+    return len(ta & tb) / len(ta | tb) >= 0.8 or len(ca & cb) / len(ca | cb) >= 0.8
 
 
 def defines_short_name(page_text: str, a: str, b: str) -> bool:
@@ -686,6 +693,7 @@ def defines_short_name(page_text: str, a: str, b: str) -> bool:
 
 def location_match(pr: str, reviewer: str) -> bool:
     """One of the two may be more detailed ("Fukuoka, Japan" / "Kyushu University, Fukuoka, Japan")."""
+    pr, reviewer = _YEAR_RE.sub(" ", pr), _YEAR_RE.sub(" ", reviewer)  # a heading such as "Rome, 2028"
     tp, tr = content_tokens(pr), content_tokens(reviewer)
     if not tr or not tp:
         return not tr and not tp
@@ -911,7 +919,7 @@ def compare_verdict(conf: Conference, verdict: object, verifier: EvidenceVerifie
         if not relied:
             rows.append(Row(name, pr_s, rev_s, True, "both empty"))
             return
-        res = verifier.verify(evidence)
+        res = verifier.verify(evidence, MIN_PLACE_QUOTE_LEN if name == "location" else MIN_QUOTE_LEN)
         if not res.ok:
             rows.append(Row(name, pr_s, rev_s, False, "evidence not verified: " + "; ".join(res.problems)))
         elif date_set is not None and not _dates_supported(date_set, res.quotes, res.orders):
@@ -941,6 +949,7 @@ def compare_verdict(conf: Conference, verdict: object, verifier: EvidenceVerifie
             continue
         equal = matcher(pr_val, rev_val)
         page_wide = False
+        country_note = ""
         if not equal and name == "title":
             # The reviewer may legitimately omit a prefix (e.g. "IAU Symposium 414: "), provided the
             # reviewer's words are all in the PR title and every PR title word is on a fetched official page.
@@ -952,11 +961,23 @@ def compare_verdict(conf: Conference, verdict: object, verifier: EvidenceVerifie
                 verifier.verify(evidence)
                 equal = page_wide = any(defines_short_name(html_to_text(page), pr_val, rev_val)
                                         for page in verifier.cache.values() if isinstance(page, str))
+        extra = None
+        if name == "location":
+            extra = content_tokens(pr_val) - content_tokens(rev_val)
+            # Sites often name only the city. A country the entry adds as its last part is common
+            # knowledge, not a misreading, as long as the reviewer found a single place part and no country.
+            head, _, last = pr_val.rpartition(",")
+            unbacked = extra - verifier.page_tokens()
+            city_only = sum(bool(content_tokens(s)) for s in _YEAR_RE.sub(" ", rev_val).split(",")) == 1
+            if equal and city_only and unbacked and content_tokens(head) and unbacked == content_tokens(last):
+                extra, country_note = extra - unbacked, f"; not stated by the site: {last.strip()}"
         # Page-wide token coverage is stronger than the per-quote share, so it replaces it.
         finish(name, pr_val, rev_val, equal, bool(tokens(pr_val) or tokens(rev_val)), evidence,
                text_for_share=None if page_wide else rev_val,
                page_fallback=(tokens(pr_val) | tokens(rev_val)) if name == "title" else None,
-               extra_tokens=(content_tokens(pr_val) - content_tokens(rev_val)) if name == "location" else None)
+               extra_tokens=extra)
+        if country_note and rows[-1].ok:
+            rows[-1].note += country_note
 
     for name, pr_val in (("start_date", conf.start_date), ("end_date", conf.end_date)):
         got = field_of(name)
